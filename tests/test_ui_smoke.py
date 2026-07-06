@@ -58,12 +58,71 @@ def test_effect_slot_uses_editable_dropdown_with_filterable_tagged_items():
     assert isinstance(row.combo, QComboBox)
     assert row.combo.isEditable()
 
-    row.combo.setEditText("6001400")
+    row.combo.lineEdit().setText("6001400")
+    row.combo.lineEdit().textEdited.emit("6001400")
     app.processEvents()
 
     assert row.combo.count() >= 1
     assert row.combo.itemData(0) == 6001400
     assert row.combo.itemData(0, TAGS_ROLE) == ["深夜", "需负面"]
+
+    window.close()
+    app.processEvents()
+
+
+def test_typing_in_effect_dropdown_filters_and_opens_popup_immediately():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    repo = EffectRepository.from_csv(SOURCE_CSV)
+    window = MainWindow(repository=repo)
+    row = window.relic_panels[3].positive_rows[0]
+
+    row.combo.lineEdit().setText("6001400")
+    row.combo.lineEdit().textEdited.emit("6001400")
+    app.processEvents()
+
+    assert row.combo.view().isVisible()
+    assert 0 < row.combo.count() < len(repo.effects)
+    assert row.combo.itemData(0) == 6001400
+
+    row.combo.hidePopup()
+    window.close()
+    app.processEvents()
+
+
+def test_selected_effect_dropdown_can_be_reopened_to_replace_without_manual_clear():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    repo = EffectRepository.from_csv(SOURCE_CSV)
+    window = MainWindow(repository=repo)
+    row = window.relic_panels[3].positive_rows[0]
+
+    row.set_effect(repo.get(6001400))
+    row.combo.showPopup()
+    app.processEvents()
+
+    assert row.combo.count() == len(repo.effects)
+    assert row.combo.view().isVisible()
+
+    row.combo.hidePopup()
+    window.close()
+    app.processEvents()
+
+
+def test_help_marker_updates_when_effect_is_committed_from_typed_search():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    repo = EffectRepository.from_csv(SOURCE_CSV)
+    window = MainWindow(repository=repo)
+    row = window.relic_panels[3].positive_rows[0]
+
+    row.combo.lineEdit().setText("6001400")
+    row.combo.lineEdit().textEdited.emit("6001400")
+    row.combo.lineEdit().editingFinished.emit()
+
+    assert repo.get(6001400).explanation in row.help_label.toolTip()
+    assert row.combo.toolTip() == row.help_label.toolTip()
+    assert "help-active" in row.help_label.objectName()
 
     window.close()
     app.processEvents()

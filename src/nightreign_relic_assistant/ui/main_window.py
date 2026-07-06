@@ -73,28 +73,50 @@ class EffectComboBox(QComboBox):
     def __init__(self, repository: EffectRepository, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.repository = repository
+        self.selected_effect_id = EMPTY_EFFECT
         self.setEditable(True)
         self.setMaxVisibleItems(18)
         self.setItemDelegate(EffectItemDelegate(self))
         self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.setMinimumWidth(260)
         self._updating = False
-        self.editTextChanged.connect(self.refresh_filter)
-        self.refresh_filter("")
+        self.lineEdit().textEdited.connect(self.filter_from_user_text)
+        self.refresh_filter("", edit_text="")
 
-    def refresh_filter(self, query: str) -> None:
+    def refresh_filter(self, query: str, edit_text: str | None = None) -> None:
         if self._updating:
             return
-        current_text = query
+        current_text = self.currentText() if edit_text is None else edit_text
         self._updating = True
         self.clear()
-        for result in self.repository.search(current_text, limit=max(1, len(self.repository.effects))):
+        for result in self.repository.search(query, limit=max(1, len(self.repository.effects))):
             index = self.count()
             self.addItem(f"{result.entry.id} - {result.entry.name}", result.entry.id)
             self.setItemData(index, result.tag_labels, TAGS_ROLE)
         self.setCurrentIndex(-1)
         self.setEditText(current_text)
         self._updating = False
+
+    def filter_from_user_text(self, query: str) -> None:
+        self.selected_effect_id = EMPTY_EFFECT
+        self.refresh_filter(query, edit_text=query)
+        self.showPopup()
+
+    def set_selected_entry(self, entry: EffectEntry | None) -> None:
+        if entry is None:
+            self.selected_effect_id = EMPTY_EFFECT
+            self.refresh_filter("", edit_text="")
+            return
+        self.selected_effect_id = entry.id
+        self.refresh_filter("", edit_text=entry.display)
+        matching_index = self.findData(entry.id)
+        if matching_index >= 0:
+            self.setCurrentIndex(matching_index)
+
+    def showPopup(self) -> None:
+        if self.selected_effect_id > 0 and self.currentText().startswith(f"{self.selected_effect_id} - "):
+            self.refresh_filter("", edit_text=self.currentText())
+        super().showPopup()
 
 
 class EffectEditorRow(QWidget):
@@ -106,6 +128,8 @@ class EffectEditorRow(QWidget):
         self.help_label = QLabel("?")
         self._build_ui(title)
         self.combo.currentIndexChanged.connect(self._on_combo_index_changed)
+        self.combo.activated.connect(self._on_combo_activated)
+        self.combo.lineEdit().editingFinished.connect(self.commit_current_text)
         self.set_effect(None)
 
     def _build_ui(self, title: str) -> None:
@@ -127,40 +151,53 @@ class EffectEditorRow(QWidget):
     def _on_combo_index_changed(self, index: int) -> None:
         if self.combo._updating or index < 0:
             return
+        self._commit_combo_index(index)
+
+    def _on_combo_activated(self, index: int) -> None:
+        if index >= 0:
+            self._commit_combo_index(index)
+
+    def _commit_combo_index(self, index: int) -> None:
         effect_id = self.combo.itemData(index)
         if effect_id is None:
             return
         entry = self.repository.maybe_get(int(effect_id))
         if entry is not None:
             self.selected_effect_id = entry.id
+            self.combo.selected_effect_id = entry.id
             self.update_help(entry)
+
+    def commit_current_text(self) -> None:
+        effect_id = self.effect_id()
+        if effect_id <= 0:
+            self.selected_effect_id = EMPTY_EFFECT
+            self.combo.selected_effect_id = EMPTY_EFFECT
+            self.update_help(None)
+            return
+        entry = self.repository.maybe_get(effect_id)
+        if entry is not None:
+            self.set_effect(entry)
 
     def set_effect(self, entry: EffectEntry | None) -> None:
         if entry is None:
             self.selected_effect_id = EMPTY_EFFECT
-            self.combo._updating = True
-            self.combo.setCurrentIndex(-1)
-            self.combo.setEditText("")
-            self.combo._updating = False
+            self.combo.set_selected_entry(None)
             self.update_help(None)
             return
 
         self.selected_effect_id = entry.id
-        self.combo.refresh_filter(str(entry.id))
-        matching_index = self.combo.findData(entry.id)
-        if matching_index >= 0:
-            self.combo.setCurrentIndex(matching_index)
-        else:
-            self.combo.setEditText(entry.display)
+        self.combo.set_selected_entry(entry)
         self.update_help(entry)
 
     def update_help(self, entry: EffectEntry | None) -> None:
         if entry is not None and entry.explanation.strip():
             self.help_label.setToolTip(entry.explanation)
+            self.combo.setToolTip(entry.explanation)
             self.help_label.setObjectName("help-active")
             self.help_label.setStyleSheet("color: #344054;")
         else:
             self.help_label.setToolTip("")
+            self.combo.setToolTip("")
             self.help_label.setObjectName("help-muted")
             self.help_label.setStyleSheet("color: #98a2b3;")
 
