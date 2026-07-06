@@ -19,6 +19,13 @@ python -m pip install -r requirements.txt
 python -m nightreign_relic_assistant
 ```
 
+如果想安装为本地开发包并使用命令行入口：
+
+```powershell
+python -m pip install -e .
+nightreign-relic-assistant
+```
+
 ## 开发验证
 
 ```powershell
