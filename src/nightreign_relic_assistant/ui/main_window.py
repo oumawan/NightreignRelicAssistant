@@ -1,30 +1,28 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont
+from PyQt6.QtCore import QRect, Qt
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
-    QDialog,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
 
 from ..app_service import RelicAssistantService
-from ..data import EffectRepository, SearchResult, SearchTag
+from ..data import EffectRepository, SearchTag
 from ..domain import EMPTY_EFFECT, EffectEntry, LegalityResult, RelicSlot, SymbolStatus
 from ..legality import LegalityChecker
 from ..memory import EacDetectedError, GameProcessNotFoundError, MemoryAssistant, RelicBackendUnavailableError
@@ -32,101 +30,82 @@ from ..resources import bundled_csv_path
 
 
 APP_TITLE = "黑夜君临遗物修改助手"
+TAGS_ROLE = int(Qt.ItemDataRole.UserRole) + 10
 
 
-class TagBadge(QLabel):
-    COLORS = {
-        "normal": ("#ffffff", "#2f3640", "#c8ced8"),
-        "deep": ("#6d46d8", "#ffffff", "#6d46d8"),
-        "requires_debuff": ("#d92d20", "#ffffff", "#d92d20"),
-        "debuff": ("#b42318", "#ffffff", "#b42318"),
+class EffectItemDelegate(QStyledItemDelegate):
+    TAG_COLORS = {
+        "普通": ("#ffffff", "#2f3640", "#c8ced8"),
+        "深夜": ("#6d46d8", "#ffffff", "#6d46d8"),
+        "需负面": ("#d92d20", "#ffffff", "#d92d20"),
+        "负面": ("#b42318", "#ffffff", "#b42318"),
     }
 
-    def __init__(self, tag: SearchTag) -> None:
-        super().__init__(tag.label)
-        bg, fg, border = self.COLORS.get(tag.kind, ("#eef2f6", "#344054", "#d0d5dd"))
-        self.setObjectName(f"tag-{tag.kind}")
-        self.setStyleSheet(
-            f"background: {bg}; color: {fg}; border: 1px solid {border}; "
-            "border-radius: 4px; padding: 1px 5px; font-size: 11px;"
-        )
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
+        painter.save()
+        self.initStyleOption(option, index)
+        widget = option.widget
+        if widget is not None:
+            widget.style().drawPrimitive(widget.style().PrimitiveElement.PE_PanelItemViewItem, option, painter, widget)
+
+        text = index.data(Qt.ItemDataRole.DisplayRole) or ""
+        tags = index.data(TAGS_ROLE) or []
+        rect = option.rect.adjusted(8, 0, -8, 0)
+        painter.setPen(QColor("#1f2937"))
+        text_rect = QRect(rect.left(), rect.top(), max(80, rect.width() - 210), rect.height())
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+
+        x = text_rect.right() + 8
+        for label in tags:
+            bg, fg, border = self.TAG_COLORS.get(label, ("#eef2f6", "#344054", "#d0d5dd"))
+            width = max(38, painter.fontMetrics().horizontalAdvance(label) + 14)
+            badge = QRect(x, rect.top() + 5, width, max(18, rect.height() - 10))
+            painter.setPen(QPen(QColor(border)))
+            painter.setBrush(QColor(bg))
+            painter.drawRoundedRect(badge, 4, 4)
+            painter.setPen(QColor(fg))
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
+            x += width + 5
+        painter.restore()
 
 
-class SearchResultRow(QWidget):
-    def __init__(self, result: SearchResult) -> None:
-        super().__init__()
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 3, 6, 3)
-        layout.setSpacing(6)
-        label = QLabel(f"{result.entry.id} - {result.entry.name}")
-        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(label, stretch=1)
-        for tag in result.tags:
-            layout.addWidget(TagBadge(tag))
-
-
-class EffectSearchDialog(QDialog):
-    def __init__(self, repository: EffectRepository, initial_query: str = "", parent: QWidget | None = None) -> None:
+class EffectComboBox(QComboBox):
+    def __init__(self, repository: EffectRepository, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.repository = repository
-        self.selected_entry: EffectEntry | None = None
-        self.query_input = QLineEdit(initial_query)
-        self.results_list = QListWidget()
-        self._build_ui()
-        self.refresh_results()
+        self.setEditable(True)
+        self.setMaxVisibleItems(18)
+        self.setItemDelegate(EffectItemDelegate(self))
+        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.setMinimumWidth(260)
+        self._updating = False
+        self.editTextChanged.connect(self.refresh_filter)
+        self.refresh_filter("")
 
-    def _build_ui(self) -> None:
-        self.setWindowTitle("搜索词条")
-        self.resize(720, 520)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(8)
-
-        self.query_input.setPlaceholderText("输入 ID 或关键词")
-        self.query_input.textChanged.connect(self.refresh_results)
-        self.results_list.itemDoubleClicked.connect(lambda _: self.accept_current())
-
-        actions = QHBoxLayout()
-        choose = QPushButton("选择")
-        cancel = QPushButton("取消")
-        choose.clicked.connect(self.accept_current)
-        cancel.clicked.connect(self.reject)
-        actions.addStretch()
-        actions.addWidget(choose)
-        actions.addWidget(cancel)
-
-        layout.addWidget(self.query_input)
-        layout.addWidget(self.results_list, stretch=1)
-        layout.addLayout(actions)
-
-    def refresh_results(self) -> None:
-        self.results_list.clear()
-        for result in self.repository.search(self.query_input.text()):
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, result.entry.id)
-            item.setSizeHint(SearchResultRow(result).sizeHint())
-            self.results_list.addItem(item)
-            self.results_list.setItemWidget(item, SearchResultRow(result))
-        if self.results_list.count():
-            self.results_list.setCurrentRow(0)
-
-    def accept_current(self) -> None:
-        item = self.results_list.currentItem()
-        if item is None:
+    def refresh_filter(self, query: str) -> None:
+        if self._updating:
             return
-        self.selected_entry = self.repository.get(int(item.data(Qt.ItemDataRole.UserRole)))
-        self.accept()
+        current_text = query
+        self._updating = True
+        self.clear()
+        for result in self.repository.search(current_text, limit=max(1, len(self.repository.effects))):
+            index = self.count()
+            self.addItem(f"{result.entry.id} - {result.entry.name}", result.entry.id)
+            self.setItemData(index, result.tag_labels, TAGS_ROLE)
+        self.setCurrentIndex(-1)
+        self.setEditText(current_text)
+        self._updating = False
 
 
 class EffectEditorRow(QWidget):
     def __init__(self, repository: EffectRepository, title: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.repository = repository
-        self.selected_effect_id: int = EMPTY_EFFECT
-        self.editor = QLineEdit()
-        self.search_button = QPushButton("搜索")
+        self.selected_effect_id = EMPTY_EFFECT
+        self.combo = EffectComboBox(repository)
         self.help_label = QLabel("?")
         self._build_ui(title)
+        self.combo.currentIndexChanged.connect(self._on_combo_index_changed)
         self.set_effect(None)
 
     def _build_ui(self, title: str) -> None:
@@ -136,41 +115,47 @@ class EffectEditorRow(QWidget):
 
         title_label = QLabel(title)
         title_label.setFixedWidth(42)
-        self.editor.setPlaceholderText("-1")
-        self.search_button.setFixedWidth(52)
+        self.combo.setPlaceholderText("-1")
         self.help_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.help_label.setFixedWidth(20)
         self.help_label.setFont(QFont("Microsoft YaHei UI", 9, QFont.Weight.DemiBold))
-        self.search_button.clicked.connect(self.open_search)
-        self.editor.returnPressed.connect(self.resolve_text)
 
         layout.addWidget(title_label)
-        layout.addWidget(self.editor, stretch=1)
-        layout.addWidget(self.search_button)
+        layout.addWidget(self.combo, stretch=1)
         layout.addWidget(self.help_label)
 
-    def open_search(self) -> None:
-        dialog = EffectSearchDialog(self.repository, self.editor.text(), self)
-        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_entry is not None:
-            self.set_effect(dialog.selected_entry)
-
-    def resolve_text(self) -> None:
-        effect_id = self.effect_id()
-        if effect_id > 0 and effect_id in self.repository.effects:
-            self.set_effect(self.repository.get(effect_id))
+    def _on_combo_index_changed(self, index: int) -> None:
+        if self.combo._updating or index < 0:
+            return
+        effect_id = self.combo.itemData(index)
+        if effect_id is None:
+            return
+        entry = self.repository.maybe_get(int(effect_id))
+        if entry is not None:
+            self.selected_effect_id = entry.id
+            self.update_help(entry)
 
     def set_effect(self, entry: EffectEntry | None) -> None:
         if entry is None:
             self.selected_effect_id = EMPTY_EFFECT
-            self.editor.setText("")
-            self.help_label.setToolTip("")
-            self.help_label.setObjectName("help-muted")
-            self.help_label.setStyleSheet("color: #98a2b3;")
+            self.combo._updating = True
+            self.combo.setCurrentIndex(-1)
+            self.combo.setEditText("")
+            self.combo._updating = False
+            self.update_help(None)
             return
 
         self.selected_effect_id = entry.id
-        self.editor.setText(entry.display)
-        if entry.explanation.strip():
+        self.combo.refresh_filter(str(entry.id))
+        matching_index = self.combo.findData(entry.id)
+        if matching_index >= 0:
+            self.combo.setCurrentIndex(matching_index)
+        else:
+            self.combo.setEditText(entry.display)
+        self.update_help(entry)
+
+    def update_help(self, entry: EffectEntry | None) -> None:
+        if entry is not None and entry.explanation.strip():
             self.help_label.setToolTip(entry.explanation)
             self.help_label.setObjectName("help-active")
             self.help_label.setStyleSheet("color: #344054;")
@@ -180,11 +165,10 @@ class EffectEditorRow(QWidget):
             self.help_label.setStyleSheet("color: #98a2b3;")
 
     def set_slot_enabled(self, enabled: bool) -> None:
-        self.editor.setEnabled(enabled)
-        self.search_button.setEnabled(enabled)
+        self.combo.setEnabled(enabled)
 
     def effect_id(self) -> int:
-        text = self.editor.text().strip()
+        text = self.combo.currentText().strip()
         if not text:
             return EMPTY_EFFECT
         first = text.split(" - ", 1)[0].strip()
@@ -199,10 +183,10 @@ class RelicPanel(QFrame):
         super().__init__(parent)
         self.slot_index = slot_index
         self.repository = repository
-        self.enabled_checkbox = None
+        self.enabled_checkbox: QPushButton | None = None
         self.positive_rows: list[EffectEditorRow] = []
         self.negative_rows: list[EffectEditorRow] = []
-        self.effect_editors: list[QLineEdit] = []
+        self.effect_editors: list[QComboBox] = []
         self.status_label = QLabel("未检查")
         self._build_ui()
 
@@ -236,14 +220,14 @@ class RelicPanel(QFrame):
         for idx in range(3):
             row = EffectEditorRow(self.repository, f"正{idx + 1}")
             self.positive_rows.append(row)
-            self.effect_editors.append(row.editor)
+            self.effect_editors.append(row.combo)
             layout.addWidget(row)
 
         layout.addWidget(QLabel("负面词条"))
         for idx in range(3):
             row = EffectEditorRow(self.repository, f"负{idx + 1}")
             self.negative_rows.append(row)
-            self.effect_editors.append(row.editor)
+            self.effect_editors.append(row.combo)
             layout.addWidget(row)
 
         self.status_label.setWordWrap(True)
@@ -251,27 +235,29 @@ class RelicPanel(QFrame):
         layout.addWidget(self.status_label)
 
     def set_panel_enabled(self, enabled: bool) -> None:
-        self.enabled_checkbox.setText("启用" if enabled else "关闭")
+        if self.enabled_checkbox is not None:
+            self.enabled_checkbox.setText("启用" if enabled else "关闭")
         for row in self.positive_rows + self.negative_rows:
             row.set_slot_enabled(enabled)
         self.status_label.setText("未检查" if enabled else "已关闭，跳过检查和写入")
         self.status_label.setStyleSheet("color: #667085;")
 
     def set_relic(self, slot: RelicSlot) -> None:
-        self.enabled_checkbox.setChecked(slot.enabled)
+        if self.enabled_checkbox is not None:
+            self.enabled_checkbox.setChecked(slot.enabled)
         for row, effect_id in zip(self.positive_rows, (slot.positives + [EMPTY_EFFECT] * 3)[:3]):
             row.set_effect(self.repository.maybe_get(effect_id) if effect_id > 0 else None)
             if effect_id > 0 and effect_id not in self.repository.effects:
-                row.editor.setText(str(effect_id))
+                row.combo.setEditText(str(effect_id))
         for row, effect_id in zip(self.negative_rows, (slot.negatives + [EMPTY_EFFECT] * 3)[:3]):
             row.set_effect(self.repository.maybe_get(effect_id) if effect_id > 0 else None)
             if effect_id > 0 and effect_id not in self.repository.effects:
-                row.editor.setText(str(effect_id))
+                row.combo.setEditText(str(effect_id))
 
     def to_relic(self) -> RelicSlot:
         return RelicSlot(
             slot_index=self.slot_index,
-            enabled=self.enabled_checkbox.isChecked(),
+            enabled=self.enabled_checkbox.isChecked() if self.enabled_checkbox is not None else True,
             positives=[row.effect_id() for row in self.positive_rows],
             negatives=[row.effect_id() for row in self.negative_rows],
         )
@@ -301,13 +287,14 @@ class MainWindow(QMainWindow):
             checker=LegalityChecker(self.repository.effects),
         )
         self.relic_panels: list[RelicPanel] = []
+        self.panel_grid_positions: dict[int, tuple[int, int]] = {}
         self.status_label = QLabel("未连接")
         self.symbol_status_label = QLabel("符号未扫描")
         self._build_ui()
 
     def _build_ui(self) -> None:
         self.setWindowTitle(APP_TITLE)
-        self.resize(1280, 820)
+        self.resize(1360, 860)
         root = QWidget()
         root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(14, 14, 14, 14)
@@ -349,10 +336,24 @@ class MainWindow(QMainWindow):
         grid = QGridLayout(container)
         grid.setContentsMargins(0, 0, 8, 0)
         grid.setSpacing(12)
+
+        normal_header = QLabel("普通遗物")
+        deep_header = QLabel("深夜遗物（含负面）")
+        for header in (normal_header, deep_header):
+            header.setFont(QFont("Microsoft YaHei UI", 11, QFont.Weight.DemiBold))
+            header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        grid.addWidget(normal_header, 0, 0)
+        grid.addWidget(deep_header, 0, 1)
+
         for index in range(6):
             panel = RelicPanel(index, self.repository)
             self.relic_panels.append(panel)
-            grid.addWidget(panel, index // 2, index % 2)
+            if index < 3:
+                row, column = index + 1, 0
+            else:
+                row, column = index - 2, 1
+            self.panel_grid_positions[index] = (row, column)
+            grid.addWidget(panel, row, column)
         scroll.setWidget(container)
         return scroll
 
@@ -407,7 +408,7 @@ class MainWindow(QMainWindow):
             result = result_by_slot.get(panel.slot_index)
             if result is not None:
                 panel.set_result(result)
-            elif not panel.enabled_checkbox.isChecked():
+            elif panel.enabled_checkbox is not None and not panel.enabled_checkbox.isChecked():
                 panel.set_result(LegalityResult(slot=panel.to_relic(), issues=[]))
         if report.is_legal:
             self.status_label.setText("启用遗物均合法")
