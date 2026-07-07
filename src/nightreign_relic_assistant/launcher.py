@@ -40,7 +40,6 @@ class OfflineLauncher:
     def launch(self, target_path: str | Path, cleanup_delay_seconds: float = 1.0) -> LaunchResult:
         exe_path = resolve_game_executable(target_path)
         appid_path = exe_path.parent / STEAM_APPID_FILENAME
-        original_content = appid_path.read_bytes() if appid_path.exists() else None
 
         process: PopenLike | None = None
         cleanup_message = ""
@@ -52,7 +51,7 @@ class OfflineLauncher:
         except OSError as exc:
             raise GameLaunchError(f"启动 {exe_path.name} 失败：{exc}") from exc
         finally:
-            cleanup_message = restore_steam_appid_file(appid_path, original_content)
+            cleanup_message = delete_steam_appid_file(appid_path)
 
         if process is None:
             raise GameLaunchError("启动失败：未能创建游戏进程。")
@@ -79,13 +78,10 @@ def resolve_game_executable(target_path: str | Path) -> Path:
     raise GameLaunchError(f"未找到 {GAME_EXE_NAME}，请选择游戏目录或 nightreign.exe。")
 
 
-def restore_steam_appid_file(appid_path: Path, original_content: bytes | None) -> str:
+def delete_steam_appid_file(appid_path: Path) -> str:
     try:
-        if original_content is None:
-            if appid_path.exists():
-                appid_path.unlink()
-            return "已删除临时 steam_appid.txt。"
-        appid_path.write_bytes(original_content)
-        return "已恢复原有 steam_appid.txt。"
+        if appid_path.exists():
+            appid_path.unlink()
+        return "已删除 steam_appid.txt。"
     except OSError as exc:
         raise GameLaunchError(f"游戏已启动，但清理 steam_appid.txt 失败：{exc}") from exc

@@ -31,10 +31,10 @@ def test_launcher_writes_appid_for_launch_then_deletes_temp_file(tmp_path: Path)
     assert result.pid == 12345
     assert calls == [([str(exe_path.resolve())], str(tmp_path.resolve()), STEAM_APP_ID)]
     assert not (tmp_path / "steam_appid.txt").exists()
-    assert result.cleanup_message == "已删除临时 steam_appid.txt。"
+    assert result.cleanup_message == "已删除 steam_appid.txt。"
 
 
-def test_launcher_restores_existing_appid_file(tmp_path: Path):
+def test_launcher_deletes_existing_appid_file_after_launch(tmp_path: Path):
     exe_path = tmp_path / GAME_EXE_NAME
     appid_path = tmp_path / "steam_appid.txt"
     exe_path.write_text("", encoding="utf-8")
@@ -43,8 +43,8 @@ def test_launcher_restores_existing_appid_file(tmp_path: Path):
 
     result = launcher.launch(exe_path)
 
-    assert appid_path.read_text(encoding="ascii") == "old-value"
-    assert result.cleanup_message == "已恢复原有 steam_appid.txt。"
+    assert not appid_path.exists()
+    assert result.cleanup_message == "已删除 steam_appid.txt。"
 
 
 def test_resolve_game_executable_accepts_game_root(tmp_path: Path):
