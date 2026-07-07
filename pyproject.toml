@@ -10,6 +10,7 @@ requires-python = ">=3.10"
 dependencies = [
   "PyQt6>=6.7",
   "pymem>=1.14",
+  "psutil>=6.0",
 ]
 
 [project.scripts]

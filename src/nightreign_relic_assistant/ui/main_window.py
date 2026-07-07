@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
 from ..app_service import RelicAssistantService
 from ..data import EffectRepository
 from ..domain import EMPTY_EFFECT, EffectEntry, LegalityResult, RelicSlot, SymbolStatus
-from ..launcher import GameLaunchError
+from ..launcher import GameLaunchError, GamePathNotFoundError
 from ..legality import LegalityChecker
 from ..memory import EacDetectedError, GameProcessNotFoundError, MemoryAssistant, RelicBackendUnavailableError
 from ..resources import bundled_csv_path
@@ -477,22 +477,33 @@ class MainWindow(QMainWindow):
         return layout
 
     def launch_without_eac(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "选择 nightreign.exe",
-            "",
-            "Nightreign (nightreign.exe);;可执行文件 (*.exe);;所有文件 (*)",
-        )
-        if not path:
-            return
         try:
-            result = self.service.launch_without_eac(path)
-            self.status_label.setText(f"已启动 PID {result.pid}")
-            self.show_info("启动完成", f"已启动 {result.exe_path.name}。\n{result.cleanup_message}")
+            result = self.service.launch_without_eac()
+            self.show_launch_result(result, "已自动找到游戏路径。")
+        except GamePathNotFoundError:
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "选择 nightreign.exe",
+                "",
+                "Nightreign (nightreign.exe);;可执行文件 (*.exe);;所有文件 (*)",
+            )
+            if not path:
+                return
+            try:
+                result = self.service.launch_without_eac(path)
+                self.show_launch_result(result, "已保存该路径，下次会自动使用。")
+            except GameLaunchError as exc:
+                self.show_error("启动失败", str(exc))
+            except Exception as exc:
+                self.show_error("启动失败", str(exc))
         except GameLaunchError as exc:
             self.show_error("启动失败", str(exc))
         except Exception as exc:
             self.show_error("启动失败", str(exc))
+
+    def show_launch_result(self, result, note: str) -> None:
+        self.status_label.setText(f"已启动 PID {result.pid}")
+        self.show_info("启动完成", f"{note}\n已启动 {result.exe_path.name}。\n{result.cleanup_message}")
 
     def _build_relic_area(self) -> QScrollArea:
         scroll = QScrollArea()

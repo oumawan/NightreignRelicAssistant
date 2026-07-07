@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import csv
+import io
 import subprocess
 from dataclasses import dataclass
+from typing import Callable, Iterable
 
 from .domain import ConnectionResult, RelicSlot, SymbolStatus, normalize_effect_slots
 
@@ -25,6 +28,12 @@ class GameProcessNotFoundError(RuntimeError):
 
 class RelicBackendUnavailableError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessInfo:
+    name: str
+    pid: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,37 +83,92 @@ def resolve_rip_relative(
 
 
 class WindowsProcessProvider:
+    def __init__(
+        self,
+        process_iter: Callable[[list[str]], Iterable[object]] | None | object = ...,
+        check_output: Callable[..., str] = subprocess.check_output,
+    ) -> None:
+        self._process_iter = process_iter
+        self._check_output = check_output
+
+    def snapshot(self) -> list[ProcessInfo]:
+        psutil_rows = self._psutil_snapshot()
+        if psutil_rows is not None:
+            return psutil_rows
+        return self._tasklist_snapshot()
+
     def process_names(self) -> list[str]:
-        try:
-            output = subprocess.check_output(["tasklist", "/FO", "CSV", "/NH"], text=True, encoding="utf-8", errors="ignore")
-        except (OSError, subprocess.SubprocessError):
-            return []
-        names: list[str] = []
-        for line in output.splitlines():
-            if line.strip():
-                names.append(line.split('","', 1)[0].strip('"'))
-        return names
+        return [process.name for process in self.snapshot()]
 
     def find_process(self, name: str) -> int | None:
+        target = name.lower()
+        for process in self.snapshot():
+            if process.name.lower() == target:
+                return process.pid
+        return None
+
+    def _psutil_snapshot(self) -> list[ProcessInfo] | None:
+        process_iter = self._process_iter
+        if process_iter is None:
+            return None
+        if process_iter is ...:
+            try:
+                import psutil
+            except ImportError:
+                return None
+            process_iter = psutil.process_iter
+
+        rows: list[ProcessInfo] = []
         try:
-            output = subprocess.check_output(
-                ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
+            iterator = process_iter(["name", "pid"])
+        except Exception:
+            return None
+        for process in iterator:
+            try:
+                info = process.info
+                name = str(info.get("name") or "")
+                pid = int(info.get("pid"))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            except Exception:
+                continue
+            if name:
+                rows.append(ProcessInfo(name=name, pid=pid))
+        return rows
+
+    def _tasklist_snapshot(self) -> list[ProcessInfo]:
+        try:
+            output = self._check_output(
+                ["tasklist", "/FO", "CSV", "/NH"],
                 text=True,
                 encoding="utf-8",
                 errors="ignore",
+                **hidden_subprocess_kwargs(),
             )
         except (OSError, subprocess.SubprocessError):
-            return None
-        for line in output.splitlines():
-            if name.lower() not in line.lower():
+            return []
+
+        rows: list[ProcessInfo] = []
+        for row in csv.reader(io.StringIO(output)):
+            if len(row) < 2:
                 continue
-            parts = [part.strip('"') for part in line.split('","')]
-            if len(parts) >= 2:
-                try:
-                    return int(parts[1])
-                except ValueError:
-                    return None
-        return None
+            try:
+                rows.append(ProcessInfo(name=row[0], pid=int(row[1])))
+            except ValueError:
+                continue
+        return rows
+
+
+def hidden_subprocess_kwargs() -> dict:
+    kwargs = {}
+    if hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    if hasattr(subprocess, "STARTUPINFO"):
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 0
+        kwargs["startupinfo"] = startupinfo
+    return kwargs
 
 
 class NativeRelicBackend:
@@ -243,11 +307,11 @@ class MemoryAssistant:
         self.connected_pid: int | None = None
 
     def connect_running(self) -> ConnectionResult:
-        names = self.process_provider.process_names()
-        eac_processes = sorted(name for name in names if name.lower() in EAC_PROCESS_NAMES)
+        processes = self.process_provider.snapshot()
+        eac_processes = sorted(process.name for process in processes if process.name.lower() in EAC_PROCESS_NAMES)
         if eac_processes:
             raise EacDetectedError(f"检测到 EAC 进程：{', '.join(eac_processes)}，无法连接。")
-        pid = self.process_provider.find_process(GAME_PROCESS_NAME)
+        pid = next((process.pid for process in processes if process.name.lower() == GAME_PROCESS_NAME), None)
         if pid is None:
             raise GameProcessNotFoundError("未找到 nightreign.exe。")
 

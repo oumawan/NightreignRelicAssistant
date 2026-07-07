@@ -14,7 +14,7 @@ if (-not (Test-Path $python)) {
 }
 
 & $python -m pip install --upgrade pip
-& $python -m pip install --upgrade pyinstaller PyQt6 pymem
+& $python -m pip install --upgrade pyinstaller PyQt6 pymem psutil
 
 & $python -m PyInstaller `
   --noconfirm `
@@ -25,6 +25,7 @@ if (-not (Test-Path $python)) {
   --paths "src" `
   --hidden-import nightreign_relic_assistant `
   --hidden-import pymem `
+  --hidden-import psutil `
   --add-data "$resourceSource;$resourceTarget" `
   "packaging\pyinstaller_entry.py"
 

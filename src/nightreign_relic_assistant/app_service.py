@@ -37,5 +37,7 @@ class RelicAssistantService:
             self.memory.write_equipped_relics(enabled_slots)
         return report
 
-    def launch_without_eac(self, target_path: str) -> LaunchResult:
-        return self.launcher.launch(target_path)
+    def launch_without_eac(self, target_path: str | None = None) -> LaunchResult:
+        if target_path:
+            return self.launcher.launch_manual(target_path)
+        return self.launcher.launch_preferred()

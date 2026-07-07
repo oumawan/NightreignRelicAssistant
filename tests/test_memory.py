@@ -1,5 +1,25 @@
+import subprocess
+
 from nightreign_relic_assistant.domain import RelicSlot
-from nightreign_relic_assistant.memory import NativeRelicBackend
+from nightreign_relic_assistant.memory import MemoryAssistant, NativeRelicBackend, ProcessInfo, WindowsProcessProvider
+
+
+class FakeBackend:
+    def __init__(self):
+        self.connected_pid = None
+
+    def connect(self, pid):
+        self.connected_pid = pid
+
+
+class SnapshotProvider:
+    def __init__(self, rows):
+        self.rows = rows
+        self.calls = 0
+
+    def snapshot(self):
+        self.calls += 1
+        return self.rows
 
 
 class FakePymem:
@@ -76,3 +96,30 @@ def test_writes_positive_and_negative_offsets_and_clears_missing_values():
     entry = entries[0]
     assert [pm.read_i32(entry + offset) for offset in (0x18, 0x1C, 0x20)] == [7000200, -1, -1]
     assert [pm.read_i32(entry + offset) for offset in (0x40, 0x44, 0x48)] == [-1, -1, -1]
+
+
+def test_connect_running_uses_one_process_snapshot():
+    provider = SnapshotProvider([ProcessInfo(name="nightreign.exe", pid=4321)])
+    backend = FakeBackend()
+    assistant = MemoryAssistant(process_provider=provider, backend=backend)
+
+    result = assistant.connect_running()
+
+    assert provider.calls == 1
+    assert backend.connected_pid == 4321
+    assert result.pid == 4321
+
+
+def test_tasklist_fallback_uses_hidden_subprocess_window():
+    captured_kwargs = []
+
+    def fake_check_output(args, **kwargs):
+        captured_kwargs.append(kwargs)
+        return '"nightreign.exe","4321","Console","1","1,024 K"\n'
+
+    provider = WindowsProcessProvider(process_iter=None, check_output=fake_check_output)
+
+    assert provider.process_names() == ["nightreign.exe"]
+    if hasattr(subprocess, "CREATE_NO_WINDOW"):
+        assert captured_kwargs[0]["creationflags"] & subprocess.CREATE_NO_WINDOW
+    assert captured_kwargs[0]["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW
