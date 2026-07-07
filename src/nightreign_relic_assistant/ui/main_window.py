@@ -7,6 +7,7 @@ from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
+    QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -28,6 +29,7 @@ from PyQt6.QtWidgets import (
 from ..app_service import RelicAssistantService
 from ..data import EffectRepository
 from ..domain import EMPTY_EFFECT, EffectEntry, LegalityResult, RelicSlot, SymbolStatus
+from ..launcher import GameLaunchError
 from ..legality import LegalityChecker
 from ..memory import EacDetectedError, GameProcessNotFoundError, MemoryAssistant, RelicBackendUnavailableError
 from ..resources import bundled_csv_path
@@ -448,11 +450,13 @@ class MainWindow(QMainWindow):
 
     def _build_toolbar(self) -> QHBoxLayout:
         layout = QHBoxLayout()
+        launch = QPushButton("屏蔽小蓝熊启动")
         connect = QPushButton("连接当前游戏")
         read = QPushButton("读取当前配装")
         check = QPushButton("检验合法性")
         write = QPushButton("一键修改")
         scan = QPushButton("重新扫描符号")
+        launch.clicked.connect(self.launch_without_eac)
         connect.clicked.connect(self.connect_game)
         read.clicked.connect(self.read_relics)
         check.clicked.connect(self.validate_relics)
@@ -461,6 +465,7 @@ class MainWindow(QMainWindow):
         self.status_label.setMinimumWidth(180)
         self.symbol_status_label.setMinimumWidth(420)
         self.symbol_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(launch)
         layout.addWidget(connect)
         layout.addWidget(read)
         layout.addWidget(check)
@@ -470,6 +475,24 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.status_label)
         layout.addWidget(self.symbol_status_label)
         return layout
+
+    def launch_without_eac(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择 nightreign.exe",
+            "",
+            "Nightreign (nightreign.exe);;可执行文件 (*.exe);;所有文件 (*)",
+        )
+        if not path:
+            return
+        try:
+            result = self.service.launch_without_eac(path)
+            self.status_label.setText(f"已启动 PID {result.pid}")
+            self.show_info("启动完成", f"已启动 {result.exe_path.name}。\n{result.cleanup_message}")
+        except GameLaunchError as exc:
+            self.show_error("启动失败", str(exc))
+        except Exception as exc:
+            self.show_error("启动失败", str(exc))
 
     def _build_relic_area(self) -> QScrollArea:
         scroll = QScrollArea()
@@ -585,6 +608,9 @@ class MainWindow(QMainWindow):
 
     def show_error(self, title: str, message: str) -> None:
         QMessageBox.warning(self, title, message)
+
+    def show_info(self, title: str, message: str) -> None:
+        QMessageBox.information(self, title, message)
 
 
 def main() -> None:

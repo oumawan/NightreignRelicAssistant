@@ -1,14 +1,21 @@
 from __future__ import annotations
 
 from .domain import RelicSlot, SymbolStatus, ValidationReport
+from .launcher import LaunchResult, OfflineLauncher
 from .legality import LegalityChecker
 from .memory import MemoryAssistant
 
 
 class RelicAssistantService:
-    def __init__(self, memory: MemoryAssistant, checker: LegalityChecker) -> None:
+    def __init__(
+        self,
+        memory: MemoryAssistant,
+        checker: LegalityChecker,
+        launcher: OfflineLauncher | None = None,
+    ) -> None:
         self.memory = memory
         self.checker = checker
+        self.launcher = launcher or OfflineLauncher()
 
     def connect_game(self):
         result = self.memory.connect_running()
@@ -29,3 +36,6 @@ class RelicAssistantService:
         if report.is_legal or force:
             self.memory.write_equipped_relics(enabled_slots)
         return report
+
+    def launch_without_eac(self, target_path: str) -> LaunchResult:
+        return self.launcher.launch(target_path)
