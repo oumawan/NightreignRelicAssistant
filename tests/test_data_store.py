@@ -15,7 +15,7 @@ def test_repository_reads_current_chinese_csv_with_encoding_fallback():
     assert repo.get(6001400).requires_debuff
 
 
-def test_search_matches_id_name_and_explanation_and_returns_stacked_tags():
+def test_search_matches_id_and_name_only_and_returns_stacked_tags():
     repo = EffectRepository.from_csv(SOURCE_CSV)
 
     by_id = repo.search("6001400")
@@ -24,7 +24,7 @@ def test_search_matches_id_name_and_explanation_and_returns_stacked_tags():
 
     assert by_id[0].entry.id == 6001400
     assert by_name[0].entry.id == 6001400
-    assert by_explanation[0].entry.id == 6001400
+    assert by_explanation == []
     assert SearchTag("深夜", "deep") in by_id[0].tags
     assert SearchTag("需负面", "requires_debuff") in by_id[0].tags
 

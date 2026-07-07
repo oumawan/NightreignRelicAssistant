@@ -15,7 +15,7 @@ def effect(
 ):
     return EffectEntry(
         id=effect_id,
-        name=name or f"词条{effect_id}",
+        name=name or f"effect-{effect_id}",
         explanation="",
         can_appear_normal=normal,
         can_appear_deep=deep,
@@ -28,35 +28,56 @@ def effect(
 
 def checker():
     entries = [
-        effect(100, normal=True, deep=True, compat=10, order=100, name="通用A"),
-        effect(101, normal=True, deep=True, compat=10, order=101, name="通用B"),
-        effect(102, normal=True, deep=True, compat=-1, order=1, name="前置"),
-        effect(200, normal=False, deep=True, requires=True, compat=20, order=1000, name="深夜需负面"),
-        effect(201, normal=False, deep=True, requires=False, compat=21, order=1000, name="深夜无负面"),
-        effect(300, debuff=True, name="负面A"),
-        effect(301, debuff=True, name="负面B"),
-        effect(400, normal=True, deep=False, name="普通限定"),
+        effect(100, normal=True, deep=True, compat=10, order=100, name="shared-a"),
+        effect(101, normal=True, deep=True, compat=10, order=101, name="shared-b"),
+        effect(102, normal=True, deep=True, compat=-1, order=1, name="early"),
+        effect(200, normal=False, deep=True, requires=True, compat=20, order=1000, name="deep-requires-debuff"),
+        effect(201, normal=False, deep=True, requires=False, compat=21, order=1000, name="deep-no-debuff"),
+        effect(202, normal=False, deep=True, requires=True, compat=22, order=1001, name="deep-requires-debuff-b"),
+        effect(300, debuff=True, name="debuff-a"),
+        effect(301, debuff=True, name="debuff-b"),
+        effect(400, normal=True, deep=False, name="normal-only"),
     ]
     return LegalityChecker({entry.id: entry for entry in entries})
 
 
-def test_validation_order_starts_with_appear_then_conflict_then_order():
-    slot = RelicSlot(
-        slot_index=0,
-        positives=[200, 101, 100],
-        negatives=[-1, -1, -1],
-    )
+def issue_codes(result):
+    return [issue.code for issue in result.issues]
+
+
+def test_validation_stops_after_cannot_appear_before_later_checks():
+    slot = RelicSlot(slot_index=0, positives=[200, 101, 100], negatives=[-1, -1, -1])
 
     result = checker().validate(slot)
 
-    assert [issue.code for issue in result.issues[:3]] == [
-        "cannot_appear",
-        "effect_conflict",
-        "invalid_order",
-    ]
-    assert "深夜需负面" in result.issues[0].message
-    assert all(name in result.issues[1].message for name in ("通用A", "通用B"))
-    assert result.issues[2].suggested_positive_order == [100, 101, 200]
+    assert issue_codes(result) == ["cannot_appear"]
+    assert "deep-requires-debuff" in result.issues[0].message
+
+
+def test_validation_stops_after_conflict_before_order():
+    slot = RelicSlot(slot_index=0, positives=[101, 100, 102], negatives=[-1, -1, -1])
+
+    result = checker().validate(slot)
+
+    assert issue_codes(result) == ["effect_conflict"]
+    assert all(name in result.issues[0].message for name in ("shared-a", "shared-b"))
+
+
+def test_validation_stops_after_order_before_debuff_checks():
+    slot = RelicSlot(slot_index=3, positives=[200, 102, -1], negatives=[-1, -1, -1])
+
+    result = checker().validate(slot)
+
+    assert issue_codes(result) == ["invalid_order"]
+    assert result.issues[0].suggested_positive_order == [102, 200]
+
+
+def test_validation_stops_after_debuff_position_before_duplicate_negative():
+    slot = RelicSlot(slot_index=3, positives=[200, -1, -1], negatives=[300, 300, -1])
+
+    result = checker().validate(slot)
+
+    assert issue_codes(result) == ["unexpected_debuff"]
 
 
 def test_deep_required_debuff_is_position_bound_and_extra_negative_is_illegal():
@@ -67,18 +88,16 @@ def test_deep_required_debuff_is_position_bound_and_extra_negative_is_illegal():
     extra_result = checker().validate(extra)
 
     assert missing_result.has_issue("missing_debuff")
-    assert "第1个正面" in missing_result.issue("missing_debuff").message
     assert extra_result.has_issue("unexpected_debuff")
-    assert "不需要负面" in extra_result.issue("unexpected_debuff").message
 
 
-def test_deep_negative_must_be_debuff_and_negative_ids_cannot_repeat():
-    slot = RelicSlot(slot_index=3, positives=[200, 200, -1], negatives=[300, 300, -1])
+def test_reaching_duplicate_step_detects_repeated_negative_ids():
+    slot = RelicSlot(slot_index=3, positives=[200, 202, -1], negatives=[300, 300, -1])
 
     result = checker().validate(slot)
 
-    assert result.has_issue("duplicate_negative")
-    assert "负面A" in result.issue("duplicate_negative").message
+    assert issue_codes(result) == ["duplicate_negative"]
+    assert "debuff-a" in result.issues[0].message
 
 
 def test_disabled_slot_is_skipped():

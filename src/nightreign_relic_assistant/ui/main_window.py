@@ -2,27 +2,31 @@ from __future__ import annotations
 
 import sys
 
-from PyQt6.QtCore import QRect, Qt
-from PyQt6.QtGui import QColor, QFont, QPainter, QPen
+from PyQt6.QtCore import QRect, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
-    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
 from ..app_service import RelicAssistantService
-from ..data import EffectRepository, SearchTag
+from ..data import EffectRepository
 from ..domain import EMPTY_EFFECT, EffectEntry, LegalityResult, RelicSlot, SymbolStatus
 from ..legality import LegalityChecker
 from ..memory import EacDetectedError, GameProcessNotFoundError, MemoryAssistant, RelicBackendUnavailableError
@@ -43,6 +47,7 @@ class EffectItemDelegate(QStyledItemDelegate):
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         painter.save()
+        painter.setClipRect(option.rect)
         self.initStyleOption(option, index)
         widget = option.widget
         if widget is not None:
@@ -53,7 +58,12 @@ class EffectItemDelegate(QStyledItemDelegate):
         rect = option.rect.adjusted(8, 0, -8, 0)
         painter.setPen(QColor("#1f2937"))
         text_rect = QRect(rect.left(), rect.top(), max(80, rect.width() - 210), rect.height())
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+        elided_text = painter.fontMetrics().elidedText(str(text), Qt.TextElideMode.ElideRight, text_rect.width())
+        painter.drawText(
+            text_rect,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextSingleLine,
+            elided_text,
+        )
 
         x = text_rect.right() + 8
         for label in tags:
@@ -69,54 +79,152 @@ class EffectItemDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-class EffectComboBox(QComboBox):
+class HelpIndicator(QLabel):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("?", parent)
+        self._explanation = ""
+        self.setMouseTracking(True)
+
+    def set_explanation(self, explanation: str) -> None:
+        self._explanation = explanation.strip()
+        self.setToolTip(self._explanation)
+
+    def enterEvent(self, event) -> None:
+        if self._explanation:
+            QToolTip.showText(QCursor.pos(), self._explanation, self)
+        super().enterEvent(event)
+
+
+class EffectSelector(QWidget):
+    effectSelected = pyqtSignal(object)
+
     def __init__(self, repository: EffectRepository, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.repository = repository
         self.selected_effect_id = EMPTY_EFFECT
-        self.setEditable(True)
-        self.setMaxVisibleItems(18)
-        self.setItemDelegate(EffectItemDelegate(self))
-        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self._committing_item = False
         self.setMinimumWidth(260)
-        self._updating = False
-        self.lineEdit().textEdited.connect(self.filter_from_user_text)
-        self.refresh_filter("", edit_text="")
+        self.input = QLineEdit()
+        self.popup_button = QToolButton()
+        self.popup_list = QListWidget(self)
+        self._build_ui()
+        self.input.textEdited.connect(self.filter_from_user_text)
+        self.popup_button.clicked.connect(self.togglePopup)
+        self.popup_list.itemPressed.connect(self._commit_item)
+        self.popup_list.itemEntered.connect(self._show_item_tooltip)
+        self.refresh_filter("")
 
-    def refresh_filter(self, query: str, edit_text: str | None = None) -> None:
-        if self._updating:
-            return
-        current_text = self.currentText() if edit_text is None else edit_text
-        self._updating = True
-        self.clear()
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+
+        input_row = QHBoxLayout()
+        input_row.setContentsMargins(0, 0, 0, 0)
+        input_row.setSpacing(0)
+
+        self.popup_button.setText("v")
+        self.popup_button.setFixedWidth(24)
+        self.popup_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.popup_button.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self.popup_list.setMouseTracking(True)
+        self.popup_list.viewport().setMouseTracking(True)
+        self.popup_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.popup_list.setItemDelegate(EffectItemDelegate(self.popup_list))
+        self.popup_list.setUniformItemSizes(False)
+        self.popup_list.setMinimumHeight(120)
+        self.popup_list.setMaximumHeight(180)
+        self.popup_list.hide()
+
+        input_row.addWidget(self.input, stretch=1)
+        input_row.addWidget(self.popup_button)
+        layout.addLayout(input_row)
+        layout.addWidget(self.popup_list)
+
+    def refresh_filter(self, query: str) -> None:
+        self.popup_list.clear()
         for result in self.repository.search(query, limit=max(1, len(self.repository.effects))):
-            index = self.count()
-            self.addItem(f"{result.entry.id} - {result.entry.name}", result.entry.id)
-            self.setItemData(index, result.tag_labels, TAGS_ROLE)
-        self.setCurrentIndex(-1)
-        self.setEditText(current_text)
-        self._updating = False
+            item = QListWidgetItem(result.entry.display)
+            item.setData(Qt.ItemDataRole.UserRole, result.entry.id)
+            item.setData(TAGS_ROLE, result.tag_labels)
+            item.setData(Qt.ItemDataRole.ToolTipRole, self._entry_tooltip(result.entry))
+            self.popup_list.addItem(item)
 
     def filter_from_user_text(self, query: str) -> None:
         self.selected_effect_id = EMPTY_EFFECT
-        self.refresh_filter(query, edit_text=query)
+        self.refresh_filter(query)
         self.showPopup()
+        self.input.setFocus()
+
+    def togglePopup(self) -> None:
+        if self.popup_list.isVisible():
+            self.hidePopup()
+        else:
+            self.showPopup()
+
+    def showPopup(self) -> None:
+        query = "" if self.selected_effect_id > 0 else self.input.text()
+        self.refresh_filter(query)
+        self.popup_list.show()
+        self.input.setFocus()
+
+    def hidePopup(self) -> None:
+        self.popup_list.hide()
+
+    def _commit_item(self, item: QListWidgetItem) -> None:
+        effect_id = item.data(Qt.ItemDataRole.UserRole)
+        if effect_id is None:
+            return
+        entry = self.repository.maybe_get(int(effect_id))
+        if entry is None:
+            return
+        self._committing_item = True
+        try:
+            self.selected_effect_id = entry.id
+            self.input.setText(entry.display)
+            self.hidePopup()
+            self.effectSelected.emit(entry)
+        finally:
+            self._committing_item = False
+        self.input.setFocus()
+
+    def _show_item_tooltip(self, item: QListWidgetItem) -> None:
+        tooltip = item.data(Qt.ItemDataRole.ToolTipRole)
+        if tooltip:
+            QToolTip.showText(QCursor.pos(), str(tooltip), self.popup_list)
 
     def set_selected_entry(self, entry: EffectEntry | None) -> None:
         if entry is None:
             self.selected_effect_id = EMPTY_EFFECT
-            self.refresh_filter("", edit_text="")
+            self.input.clear()
+            self.refresh_filter("")
             return
         self.selected_effect_id = entry.id
-        self.refresh_filter("", edit_text=entry.display)
-        matching_index = self.findData(entry.id)
-        if matching_index >= 0:
-            self.setCurrentIndex(matching_index)
+        self.input.setText(entry.display)
+        self.refresh_filter("")
 
-    def showPopup(self) -> None:
-        if self.selected_effect_id > 0 and self.currentText().startswith(f"{self.selected_effect_id} - "):
-            self.refresh_filter("", edit_text=self.currentText())
-        super().showPopup()
+    def setEditText(self, text: str) -> None:
+        self.selected_effect_id = EMPTY_EFFECT
+        self.input.setText(text)
+
+    def currentText(self) -> str:
+        return self.input.text()
+
+    def setPlaceholderText(self, text: str) -> None:
+        self.input.setPlaceholderText(text)
+
+    def setToolTip(self, text: str) -> None:
+        super().setToolTip(text)
+        self.input.setToolTip(text)
+        self.popup_button.setToolTip(text)
+
+    @staticmethod
+    def _entry_tooltip(entry: EffectEntry) -> str:
+        explanation = entry.explanation.strip()
+        if explanation:
+            return f"{entry.display}\n\n{explanation}"
+        return entry.display
 
 
 class EffectEditorRow(QWidget):
@@ -124,12 +232,13 @@ class EffectEditorRow(QWidget):
         super().__init__(parent)
         self.repository = repository
         self.selected_effect_id = EMPTY_EFFECT
-        self.combo = EffectComboBox(repository)
-        self.help_label = QLabel("?")
+        self.selector = EffectSelector(repository)
+        self.combo = self.selector
+        self.help_label = HelpIndicator()
         self._build_ui(title)
-        self.combo.currentIndexChanged.connect(self._on_combo_index_changed)
-        self.combo.activated.connect(self._on_combo_activated)
-        self.combo.lineEdit().editingFinished.connect(self.commit_current_text)
+        self.selector.effectSelected.connect(self._on_effect_selected)
+        self.selector.input.textChanged.connect(self._on_input_text_changed)
+        self.selector.input.editingFinished.connect(self.commit_current_text)
         self.set_effect(None)
 
     def _build_ui(self, title: str) -> None:
@@ -139,73 +248,69 @@ class EffectEditorRow(QWidget):
 
         title_label = QLabel(title)
         title_label.setFixedWidth(42)
-        self.combo.setPlaceholderText("-1")
+        self.selector.setPlaceholderText("-1")
         self.help_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.help_label.setFixedWidth(20)
         self.help_label.setFont(QFont("Microsoft YaHei UI", 9, QFont.Weight.DemiBold))
 
         layout.addWidget(title_label)
-        layout.addWidget(self.combo, stretch=1)
+        layout.addWidget(self.selector, stretch=1)
         layout.addWidget(self.help_label)
 
-    def _on_combo_index_changed(self, index: int) -> None:
-        if self.combo._updating or index < 0:
-            return
-        self._commit_combo_index(index)
+    def _on_effect_selected(self, entry: EffectEntry) -> None:
+        self.selected_effect_id = entry.id
+        self.selector.selected_effect_id = entry.id
+        self.update_help(entry)
 
-    def _on_combo_activated(self, index: int) -> None:
-        if index >= 0:
-            self._commit_combo_index(index)
-
-    def _commit_combo_index(self, index: int) -> None:
-        effect_id = self.combo.itemData(index)
-        if effect_id is None:
-            return
-        entry = self.repository.maybe_get(int(effect_id))
-        if entry is not None:
-            self.selected_effect_id = entry.id
-            self.combo.selected_effect_id = entry.id
-            self.update_help(entry)
+    def _on_input_text_changed(self, _: str) -> None:
+        entry = self.repository.maybe_get(self.effect_id())
+        self.update_help(entry)
 
     def commit_current_text(self) -> None:
+        if self.selector._committing_item or self.selector.popup_list.isVisible():
+            return
         effect_id = self.effect_id()
         if effect_id <= 0:
             self.selected_effect_id = EMPTY_EFFECT
-            self.combo.selected_effect_id = EMPTY_EFFECT
+            self.selector.selected_effect_id = EMPTY_EFFECT
             self.update_help(None)
             return
         entry = self.repository.maybe_get(effect_id)
         if entry is not None:
             self.set_effect(entry)
+        else:
+            self.selected_effect_id = effect_id
+            self.selector.selected_effect_id = effect_id
+            self.update_help(None)
 
     def set_effect(self, entry: EffectEntry | None) -> None:
         if entry is None:
             self.selected_effect_id = EMPTY_EFFECT
-            self.combo.set_selected_entry(None)
+            self.selector.set_selected_entry(None)
             self.update_help(None)
             return
 
         self.selected_effect_id = entry.id
-        self.combo.set_selected_entry(entry)
+        self.selector.set_selected_entry(entry)
         self.update_help(entry)
 
     def update_help(self, entry: EffectEntry | None) -> None:
         if entry is not None and entry.explanation.strip():
-            self.help_label.setToolTip(entry.explanation)
-            self.combo.setToolTip(entry.explanation)
+            self.help_label.set_explanation(entry.explanation)
+            self.selector.setToolTip(entry.explanation)
             self.help_label.setObjectName("help-active")
             self.help_label.setStyleSheet("color: #344054;")
         else:
-            self.help_label.setToolTip("")
-            self.combo.setToolTip("")
+            self.help_label.set_explanation("")
+            self.selector.setToolTip("")
             self.help_label.setObjectName("help-muted")
             self.help_label.setStyleSheet("color: #98a2b3;")
 
     def set_slot_enabled(self, enabled: bool) -> None:
-        self.combo.setEnabled(enabled)
+        self.selector.setEnabled(enabled)
 
     def effect_id(self) -> int:
-        text = self.combo.currentText().strip()
+        text = self.selector.currentText().strip()
         if not text:
             return EMPTY_EFFECT
         first = text.split(" - ", 1)[0].strip()
@@ -223,7 +328,7 @@ class RelicPanel(QFrame):
         self.enabled_checkbox: QPushButton | None = None
         self.positive_rows: list[EffectEditorRow] = []
         self.negative_rows: list[EffectEditorRow] = []
-        self.effect_editors: list[QComboBox] = []
+        self.effect_editors: list[EffectSelector] = []
         self.status_label = QLabel("未检查")
         self._build_ui()
 
@@ -257,14 +362,14 @@ class RelicPanel(QFrame):
         for idx in range(3):
             row = EffectEditorRow(self.repository, f"正{idx + 1}")
             self.positive_rows.append(row)
-            self.effect_editors.append(row.combo)
+            self.effect_editors.append(row.selector)
             layout.addWidget(row)
 
         layout.addWidget(QLabel("负面词条"))
         for idx in range(3):
             row = EffectEditorRow(self.repository, f"负{idx + 1}")
             self.negative_rows.append(row)
-            self.effect_editors.append(row.combo)
+            self.effect_editors.append(row.selector)
             layout.addWidget(row)
 
         self.status_label.setWordWrap(True)
@@ -285,11 +390,11 @@ class RelicPanel(QFrame):
         for row, effect_id in zip(self.positive_rows, (slot.positives + [EMPTY_EFFECT] * 3)[:3]):
             row.set_effect(self.repository.maybe_get(effect_id) if effect_id > 0 else None)
             if effect_id > 0 and effect_id not in self.repository.effects:
-                row.combo.setEditText(str(effect_id))
+                row.selector.setEditText(str(effect_id))
         for row, effect_id in zip(self.negative_rows, (slot.negatives + [EMPTY_EFFECT] * 3)[:3]):
             row.set_effect(self.repository.maybe_get(effect_id) if effect_id > 0 else None)
             if effect_id > 0 and effect_id not in self.repository.effects:
-                row.combo.setEditText(str(effect_id))
+                row.selector.setEditText(str(effect_id))
 
     def to_relic(self) -> RelicSlot:
         return RelicSlot(

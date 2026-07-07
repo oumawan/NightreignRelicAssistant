@@ -150,6 +150,9 @@ class NativeRelicBackend:
         slots: list[RelicSlot] = []
         for slot_index in range(6):
             entry = self._entry_address_for_slot(slot_index, current_data, csgaitem)
+            if entry is None:
+                slots.append(RelicSlot(slot_index=slot_index, enabled=False))
+                continue
             slots.append(
                 RelicSlot(
                     slot_index=slot_index,
@@ -166,6 +169,8 @@ class NativeRelicBackend:
             if slot.slot_index < 0 or slot.slot_index >= 6:
                 raise RelicBackendUnavailableError(f"无效遗物槽：{slot.slot_index}")
             entry = self._entry_address_for_slot(slot.slot_index, current_data, csgaitem)
+            if entry is None:
+                continue
             for value, offset in zip(normalize_effect_slots(slot.positives), POSITIVE_OFFSETS):
                 self._write_i32(entry + offset, value)
             for value, offset in zip(normalize_effect_slots(slot.negatives), NEGATIVE_OFFSETS):
@@ -177,9 +182,12 @@ class NativeRelicBackend:
         csgaitem = self._read_ptr(self.symbols["CSGaitem"])
         return current_data, csgaitem
 
-    def _entry_address_for_slot(self, slot_index: int, current_data: int, csgaitem: int) -> int:
+    def _entry_address_for_slot(self, slot_index: int, current_data: int, csgaitem: int) -> int | None:
         item_index = self._read_i16(current_data + GAITEM_INDEX_OFFSETS[slot_index])
-        return self._read_ptr(csgaitem + 0x8 + 0x8 * item_index)
+        if item_index < 0:
+            return None
+        entry = self._read_ptr(csgaitem + 0x8 + 0x8 * item_index)
+        return entry or None
 
     def _ensure_ready(self) -> None:
         if self.pm is None:
@@ -239,7 +247,6 @@ class MemoryAssistant:
         eac_processes = sorted(name for name in names if name.lower() in EAC_PROCESS_NAMES)
         if eac_processes:
             raise EacDetectedError(f"检测到 EAC 进程：{', '.join(eac_processes)}，无法连接。")
-
         pid = self.process_provider.find_process(GAME_PROCESS_NAME)
         if pid is None:
             raise GameProcessNotFoundError("未找到 nightreign.exe。")

@@ -13,21 +13,30 @@ class LegalityChecker:
         if not slot.enabled:
             return LegalityResult(slot=slot.copy(), issues=[])
 
-        issues: list[LegalityIssue] = []
         positives = self._slot_values(slot.positives)
         negatives = self._slot_values(slot.negatives)
 
-        issues.extend(self._check_can_appear(slot, positives, negatives))
-        issues.extend(self._check_conflicts(positives))
+        issues = self._check_can_appear(slot, positives, negatives)
+        if issues:
+            return LegalityResult(slot=slot.copy(), issues=issues)
+
+        issues = self._check_conflicts(positives)
+        if issues:
+            return LegalityResult(slot=slot.copy(), issues=issues)
+
         order_issue = self._check_order(positives)
         if order_issue is not None:
-            issues.append(order_issue)
-        issues.extend(self._check_debuff_positions(slot, positives, negatives))
+            return LegalityResult(slot=slot.copy(), issues=[order_issue])
+
+        issues = self._check_debuff_positions(slot, positives, negatives)
+        if issues:
+            return LegalityResult(slot=slot.copy(), issues=issues)
+
         duplicate_issue = self._check_duplicate_negatives(negatives)
         if duplicate_issue is not None:
-            issues.append(duplicate_issue)
+            return LegalityResult(slot=slot.copy(), issues=[duplicate_issue])
 
-        return LegalityResult(slot=slot.copy(), issues=issues)
+        return LegalityResult(slot=slot.copy(), issues=[])
 
     def _slot_values(self, values: list[int]) -> list[tuple[int, int, EffectEntry | None]]:
         padded = (list(values) + [EMPTY_EFFECT, EMPTY_EFFECT, EMPTY_EFFECT])[:3]

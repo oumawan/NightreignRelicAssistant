@@ -99,7 +99,7 @@ class EffectRepository:
 
     @staticmethod
     def _matches(entry: EffectEntry, query: str) -> bool:
-        haystack = f"{entry.id} {entry.name} {entry.explanation}".lower()
+        haystack = f"{entry.id} {entry.name}".lower()
         return query in haystack
 
     @staticmethod
