@@ -332,6 +332,8 @@ class RelicPanel(QFrame):
         self.negative_rows: list[EffectEditorRow] = []
         self.effect_editors: list[EffectSelector] = []
         self.status_label = QLabel("未检查")
+        self.fix_order_button = QPushButton("一键修复顺序")
+        self._suggested_positive_order: list[int] | None = None
         self._build_ui()
 
     @property
@@ -378,13 +380,22 @@ class RelicPanel(QFrame):
         self.status_label.setStyleSheet("color: #667085;")
         layout.addWidget(self.status_label)
 
+        self.fix_order_button.setObjectName("fix-order-button")
+        self.fix_order_button.setVisible(False)
+        self.fix_order_button.clicked.connect(self.fix_positive_order)
+        layout.addWidget(self.fix_order_button)
+
     def set_panel_enabled(self, enabled: bool) -> None:
         if self.enabled_checkbox is not None:
             self.enabled_checkbox.setText("启用" if enabled else "关闭")
         for row in self.positive_rows + self.negative_rows:
             row.set_slot_enabled(enabled)
+        self.fix_order_button.setEnabled(enabled)
         self.status_label.setText("未检查" if enabled else "已关闭，跳过检查和写入")
         self.status_label.setStyleSheet("color: #667085;")
+        if not enabled:
+            self._suggested_positive_order = None
+            self.fix_order_button.setVisible(False)
 
     def set_relic(self, slot: RelicSlot) -> None:
         if self.enabled_checkbox is not None:
@@ -407,6 +418,8 @@ class RelicPanel(QFrame):
         )
 
     def set_result(self, result: LegalityResult) -> None:
+        self._suggested_positive_order = self._suggested_order_from_result(result)
+        self.fix_order_button.setVisible(result.slot.enabled and self._suggested_positive_order is not None)
         if not result.slot.enabled:
             self.status_label.setText("已关闭，跳过检查和写入")
             self.status_label.setStyleSheet("color: #667085;")
@@ -416,6 +429,66 @@ class RelicPanel(QFrame):
         else:
             self.status_label.setText("\n".join(issue.message for issue in result.issues))
             self.status_label.setStyleSheet("color: #b42318;")
+
+    def fix_positive_order(self) -> None:
+        if not self._suggested_positive_order:
+            return
+
+        pairs = [
+            (positive_row.effect_id(), negative_row.effect_id())
+            for positive_row, negative_row in zip(self.positive_rows, self.negative_rows)
+        ]
+        by_positive_id: dict[int, list[tuple[int, int]]] = {}
+        for pair in pairs:
+            positive_id, _ = pair
+            by_positive_id.setdefault(positive_id, []).append(pair)
+
+        ordered_pairs: list[tuple[int, int]] = []
+        used_ids: set[int] = set()
+        for positive_id in self._suggested_positive_order:
+            candidates = by_positive_id.get(positive_id)
+            if not candidates:
+                continue
+            ordered_pairs.append(candidates.pop(0))
+            used_ids.add(id(ordered_pairs[-1]))
+
+        for pair in pairs:
+            if id(pair) not in used_ids and pair[0] > 0:
+                ordered_pairs.append(pair)
+        empty_pairs = [(positive_id, negative_id) for positive_id, negative_id in pairs if positive_id <= 0]
+        ordered_pairs = (ordered_pairs + empty_pairs + [(EMPTY_EFFECT, EMPTY_EFFECT)] * 3)[:3]
+
+        for positive_row, negative_row, (positive_id, negative_id) in zip(
+            self.positive_rows,
+            self.negative_rows,
+            ordered_pairs,
+        ):
+            self._set_row_effect_id(positive_row, positive_id)
+            self._set_row_effect_id(negative_row, negative_id)
+
+        self._suggested_positive_order = None
+        self.fix_order_button.setVisible(False)
+        self.status_label.setText("已修复顺序，请重新检验合法性")
+        self.status_label.setStyleSheet("color: #9a6700;")
+
+    def _set_row_effect_id(self, row: EffectEditorRow, effect_id: int) -> None:
+        entry = self.repository.maybe_get(effect_id)
+        if entry is not None:
+            row.set_effect(entry)
+        elif effect_id > 0:
+            row.set_effect(None)
+            row.selector.setEditText(str(effect_id))
+            row.selected_effect_id = effect_id
+            row.selector.selected_effect_id = effect_id
+        else:
+            row.set_effect(None)
+
+    @staticmethod
+    def _suggested_order_from_result(result: LegalityResult) -> list[int] | None:
+        for issue in result.issues:
+            if issue.code == "invalid_order" and issue.suggested_positive_order:
+                return list(issue.suggested_positive_order)
+        return None
 
 
 class MainWindow(QMainWindow):

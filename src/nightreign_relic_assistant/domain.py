@@ -120,3 +120,7 @@ def active_effects(effect_ids: list[int]) -> list[int]:
 def normalize_effect_slots(effect_ids: list[int], size: int = 3) -> list[int]:
     active = active_effects(effect_ids)
     return (active + [EMPTY_EFFECT] * size)[:size]
+
+
+def positioned_effect_slots(effect_ids: list[int], size: int = 3) -> list[int]:
+    return (list(effect_ids) + [EMPTY_EFFECT] * size)[:size]

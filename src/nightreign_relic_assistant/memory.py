@@ -6,7 +6,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
-from .domain import ConnectionResult, RelicSlot, SymbolStatus, normalize_effect_slots
+from .domain import ConnectionResult, RelicSlot, SymbolStatus, positioned_effect_slots
 
 
 EAC_PROCESS_NAMES = {"easyanticheat_eos.exe", "easyanticheat.exe"}
@@ -235,9 +235,9 @@ class NativeRelicBackend:
             entry = self._entry_address_for_slot(slot.slot_index, current_data, csgaitem)
             if entry is None:
                 continue
-            for value, offset in zip(normalize_effect_slots(slot.positives), POSITIVE_OFFSETS):
+            for value, offset in zip(positioned_effect_slots(slot.positives), POSITIVE_OFFSETS):
                 self._write_i32(entry + offset, value)
-            for value, offset in zip(normalize_effect_slots(slot.negatives), NEGATIVE_OFFSETS):
+            for value, offset in zip(positioned_effect_slots(slot.negatives), NEGATIVE_OFFSETS):
                 self._write_i32(entry + offset, value)
 
     def _base_addresses(self) -> tuple[int, int]:
