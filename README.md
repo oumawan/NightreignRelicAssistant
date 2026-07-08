@@ -1,14 +1,7 @@
 # 黑夜君临遗物修改助手
 
 ## 启动
-
-直接运行打包后的程序：
-
-```text
-dist\NightreignRelicAssistant.exe
-```
-
-如果从源码运行：
+从源码运行：
 
 ```powershell
 python -m pip install -r requirements.txt
