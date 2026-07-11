@@ -576,7 +576,7 @@ class MainWindow(QMainWindow):
 
     def show_launch_result(self, result, note: str) -> None:
         self.status_label.setText(f"已启动 PID {result.pid}")
-        self.show_info("启动完成", f"{note}\n已启动 {result.exe_path.name}。\n{result.method_message}")
+        self.status_label.setToolTip(f"{note}\n已启动 {result.exe_path.name}。\n{result.method_message}")
 
     def _build_relic_area(self) -> QScrollArea:
         scroll = QScrollArea()
@@ -692,10 +692,6 @@ class MainWindow(QMainWindow):
 
     def show_error(self, title: str, message: str) -> None:
         QMessageBox.warning(self, title, message)
-
-    def show_info(self, title: str, message: str) -> None:
-        QMessageBox.information(self, title, message)
-
 
 def main() -> None:
     app = QApplication(sys.argv)
