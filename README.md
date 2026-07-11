@@ -11,7 +11,7 @@ python -m nightreign_relic_assistant
 ## 使用
 
 1. 点击 `屏蔽小蓝熊启动` 启动游戏。
-   - 程序会临时创建 `steam_appid.txt`，启动后立刻删除。
+   - 程序只给游戏进程设置临时 `SteamAppId` / `SteamGameId` 环境变量，不会创建 `steam_appid.txt`。
    - 第一次找不到游戏时，手动选择 `Game\nightreign.exe`，之后会记住路径。
 
 2. 进游戏后点击 `连接当前游戏`。

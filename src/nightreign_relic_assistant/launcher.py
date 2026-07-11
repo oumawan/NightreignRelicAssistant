@@ -4,14 +4,12 @@ import json
 import os
 import re
 import subprocess
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Protocol
 
 
 STEAM_APP_ID = "2622380"
-STEAM_APPID_FILENAME = "steam_appid.txt"
 GAME_EXE_NAME = "nightreign.exe"
 DEFAULT_STEAM_INSTALL_DIR = "ELDEN RING NIGHTREIGN"
 CONFIG_DIR_NAME = "NightreignRelicAssistant"
@@ -34,8 +32,7 @@ class PopenLike(Protocol):
 class LaunchResult:
     pid: int
     exe_path: Path
-    appid_path: Path
-    cleanup_message: str
+    method_message: str
 
 
 @dataclass(slots=True)
@@ -68,46 +65,39 @@ class OfflineLauncher:
     def __init__(
         self,
         popen: Callable[..., PopenLike] = subprocess.Popen,
-        sleep: Callable[[float], None] = time.sleep,
         path_store: GamePathStore | None = None,
     ) -> None:
         self._popen = popen
-        self._sleep = sleep
         self.path_store = path_store or GamePathStore()
 
-    def launch(self, target_path: str | Path, cleanup_delay_seconds: float = 1.0) -> LaunchResult:
+    def launch(self, target_path: str | Path) -> LaunchResult:
         exe_path = resolve_game_executable(target_path)
-        appid_path = exe_path.parent / STEAM_APPID_FILENAME
-
-        process: PopenLike | None = None
-        cleanup_message = ""
+        environment = os.environ.copy()
+        environment["SteamAppId"] = STEAM_APP_ID
+        environment["SteamGameId"] = STEAM_APP_ID
         try:
-            appid_path.write_text(STEAM_APP_ID, encoding="ascii")
-            process = self._popen([str(exe_path)], cwd=str(exe_path.parent))
-            if cleanup_delay_seconds > 0:
-                self._sleep(cleanup_delay_seconds)
+            process = self._popen(
+                [str(exe_path)],
+                cwd=str(exe_path.parent),
+                env=environment,
+            )
         except OSError as exc:
             raise GameLaunchError(f"启动 {exe_path.name} 失败：{exc}") from exc
-        finally:
-            cleanup_message = delete_steam_appid_file(appid_path)
 
-        if process is None:
-            raise GameLaunchError("启动失败：未能创建游戏进程。")
         return LaunchResult(
             pid=int(process.pid),
             exe_path=exe_path,
-            appid_path=appid_path,
-            cleanup_message=cleanup_message,
+            method_message="已通过临时环境变量启动，未创建 steam_appid.txt。",
         )
 
-    def launch_preferred(self, cleanup_delay_seconds: float = 1.0) -> LaunchResult:
+    def launch_preferred(self) -> LaunchResult:
         exe_path = find_preferred_game_executable(self.path_store)
-        result = self.launch(exe_path, cleanup_delay_seconds=cleanup_delay_seconds)
+        result = self.launch(exe_path)
         self.path_store.save(result.exe_path)
         return result
 
-    def launch_manual(self, target_path: str | Path, cleanup_delay_seconds: float = 1.0) -> LaunchResult:
-        result = self.launch(target_path, cleanup_delay_seconds=cleanup_delay_seconds)
+    def launch_manual(self, target_path: str | Path) -> LaunchResult:
+        result = self.launch(target_path)
         self.path_store.save(result.exe_path)
         return result
 
@@ -238,15 +228,6 @@ def default_config_path() -> Path:
     appdata = os.environ.get("APPDATA")
     base_dir = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
     return base_dir / CONFIG_DIR_NAME / CONFIG_FILENAME
-
-
-def delete_steam_appid_file(appid_path: Path) -> str:
-    try:
-        if appid_path.exists():
-            appid_path.unlink()
-        return "已删除 steam_appid.txt。"
-    except OSError as exc:
-        raise GameLaunchError(f"游戏已启动，但清理 steam_appid.txt 失败：{exc}") from exc
 
 
 def unescape_vdf_path(value: str) -> str:
